@@ -7,7 +7,7 @@ packages = ["fastdotcom"]
 
 [project]
 name = "fastdotcom"
-version = "0.0.7"
+version = "0.1.0"
 description = "Async Python API and CLI for testing internet speed on Fast.com"
 readme = "README.md"
 requires-python = ">=3.11"

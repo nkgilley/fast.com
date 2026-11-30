@@ -1,55 +1,99 @@
 # fastdotcom
 
-fastdotcom is a Python package that performs internet speed tests using [fast.com](https://fast.com). It measures download and upload speeds, and performs ping tests (both unloaded and loaded) to give you a comprehensive view of your internet performance.
+`fastdotcom` is an asynchronous Python library and CLI for running internet speed tests using Netflix's [Fast.com](https://fast.com) API v2. It measures download speed, upload speed, and unloaded/loaded HTTP latency without requiring raw ICMP socket privileges.
 
 ## Features
 
-- **Download Speed Test:** Measures the download speed in Mbps.
-- **Upload Speed Test:** Measures the upload speed in Mbps.
-- **Ping Tests:** Measures the average unloaded and loaded ping in milliseconds.
-
-The measured values come rather close to the measurements taken on the website. If anyone has an idea of tweaking it even moren, feel free to get in contact.
+- **Pure `asyncio` + `aiohttp`:** Native async client with optional external `aiohttp.ClientSession` injection (ideal for Home Assistant and other async applications).
+- **Download & Upload Speed Tests:** Dynamically scales parallel connections and stops early once throughput stabilizes.
+- **Unloaded & Loaded Latency:** Measures HTTP RTT via keep-alive `/speedtest/range/0-0` probes (works in rootless containers without raw ICMP privileges).
+- **Backwards-Compatible Sync API:** Preserves `fast_com()` returning a metrics dictionary.
+- **Command-Line Interface:** Includes a `fastdotcom` CLI with human-readable and `--json` output.
+- **Typed:** Ships with frozen dataclasses, typed exceptions, and PEP 561 `py.typed`.
 
 ## Installation
 
-Install fastdotcom from PyPI using pip:
+Install `fastdotcom` from PyPI:
 
 ```bash
 pip install fastdotcom
 ```
+
 ## Usage
 
-Below is an example of how to use fastdotcom in your Python code:
-```bash
+### Async API (Recommended)
+
+```python
+import asyncio
+from fastdotcom import async_fast_com
+
+
+async def main() -> None:
+    result = await async_fast_com(max_time=10)
+    print(f"Download: {result.download_speed:.2f} Mbps")
+    print(f"Upload: {result.upload_speed:.2f} Mbps")
+    print(f"Unloaded Ping: {result.unloaded_ping:.2f} ms")
+    print(f"Loaded Ping: {result.loaded_ping:.2f} ms")
+
+
+asyncio.run(main())
+```
+
+You can also pass an existing `aiohttp.ClientSession` (which `fastdotcom` will never close):
+
+```python
+import aiohttp
+from fastdotcom import FastDotComClient
+
+async with aiohttp.ClientSession() as session:
+    async with FastDotComClient(session=session) as client:
+        result = await client.run_speedtest(max_time=10)
+```
+
+### Synchronous API
+
+```python
 import fastdotcom
 
-# Run the speed test with default parameters
-result = fastdotcom.fast_com(verbose=False, max_time=10)
+result = fastdotcom.fast_com(max_time=10)
 print(result)
 ```
 
-## Example Output
+Example output:
 
-When you run the example above, you might see output similar to:
-```bash
-{'download_speed': 120.68, 'upload_speed': 25.93, 'unloaded_ping': 19.35, 'loaded_ping': 48.64, 'success': 1}
+```python
+{
+    "download_speed": 189.08,
+    "upload_speed": 125.36,
+    "unloaded_ping": 23.53,
+    "loaded_ping": 61.8,
+    "success": 1,
+}
 ```
 
-- **Download Speed:** Measured download speed in Mbps (displayed with two decimal places).
-- **Upload Speed:** Measured upload speed in Mbps (displayed with two decimal places).
-- **Unloaded Ping:** Average ping (latency) when the network is idle.
-- **Loaded Ping:** Average ping (latency) during a download test.
-- **Success:** An indication if the speed test was performed successfully (zero if no internet connection was available).
+- **Download Speed:** Measured download speed in Mbps.
+- **Upload Speed:** Measured upload speed in Mbps.
+- **Unloaded Ping:** Average HTTP latency (ms) when the network is idle.
+- **Loaded Ping:** Average HTTP latency (ms) during the download test.
+- **Success:** `1` when the speed test succeeds. Network, timeout, or token errors raise a `FastDotComError` subclass (`FastDotComConnectionError`, `FastDotComTimeoutError`, or `FastDotComTokenError`).
+
+### CLI
+
+```bash
+fastdotcom
+fastdotcom --max-time 10 --json
+fastdotcom --no-upload --no-latency
+```
 
 ## Requirements
-- Python 3.8 or newer
-- icmplib
-- requests
+
+- Python 3.11 or newer
+- `aiohttp>=3.10.0`
 
 ## License
 
-fastdotcom is released under the MIT License.
+`fastdotcom` is released under the MIT License. See [LICENSE](LICENSE) for details.
 
 ## Contributing
 
-Contributions are welcome! Please feel free to open an issue or submit a pull request on GitHub.
+Contributions are welcome! Please feel free to submit a pull request on GitHub.
