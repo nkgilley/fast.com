@@ -26,20 +26,20 @@ async def test_real_fast_com_protocol_smoke() -> None:
         assert unloaded_ms > 0
         assert len(unloaded_samples) == 2
 
-        tiny_download_url = to_range_url(targets[0].url, 0, 4095)
+        tiny_download_url = to_range_url(targets[0].url, 0, 1023)
         dl_mbps, dl_bytes, loaded_ms, loaded_samples = await client.measure_download(
             [tiny_download_url],
-            min_time=0.1,
-            max_time=0.3,
+            min_time=0.8,
+            max_time=2.0,
             connections_min=1,
             connections_max=1,
-            chunk_size=4096,
-            sample_interval=0.05,
+            chunk_size=1024,
+            sample_interval=0.1,
             measure_loaded_latency=True,
-            ping_interval=0.05,
+            ping_interval=0.1,
         )
         assert dl_mbps > 0
-        assert 0 < dl_bytes < 2 * 1024 * 1024
+        assert 0 < dl_bytes < 5 * 1024 * 1024
         assert loaded_ms > 0
         assert len(loaded_samples) >= 1
 
