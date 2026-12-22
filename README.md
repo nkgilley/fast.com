@@ -75,7 +75,7 @@ Example output:
 - **Upload Speed:** Measured upload speed in Mbps.
 - **Unloaded Ping:** Average HTTP latency (ms) when the network is idle.
 - **Loaded Ping:** Average HTTP latency (ms) during the download test.
-- **Success:** `1` when the speed test succeeds. Network, timeout, or token errors raise a `FastDotComError` subclass (`FastDotComConnectionError`, `FastDotComTimeoutError`, or `FastDotComTokenError`).
+- **Success:** `1` when the speed test succeeds. If only the ping or upload test fails, its value is `0` and the other results are kept. Other network, timeout, or token errors raise a `FastDotComError` subclass (`FastDotComConnectionError`, `FastDotComTimeoutError`, or `FastDotComTokenError`).
 
 ### CLI
 

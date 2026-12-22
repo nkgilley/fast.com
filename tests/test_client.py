@@ -492,6 +492,67 @@ async def test_run_speedtest_single_v2_call_and_selective_flags(
         assert selective.loaded_ping == 0.0
 
 
+async def test_run_speedtest_keeps_results_of_successful_phases(
+    mock_fast_server: MockFastServer,
+) -> None:
+    """A failed latency or upload phase does not discard the download result."""
+    async with FastDotComClient(
+        fast_com_url=mock_fast_server.fast_com_url,
+        api_url=mock_fast_server.api_url,
+    ) as client:
+        mock_fast_server.range_get_status = 503
+        no_latency = await client.run_speedtest(
+            min_time=0.05, max_time=0.12, upload_payload_size=64 * 1024
+        )
+        assert no_latency.download_speed > 0
+        assert no_latency.upload_speed > 0
+        assert no_latency.unloaded_ping == 0.0
+        assert no_latency.unloaded_pings == ()
+
+        with pytest.raises(FastDotComConnectionError):
+            await client.run_speedtest(measure_download=False, measure_upload=False)
+
+        mock_fast_server.range_get_status = 200
+        mock_fast_server.upload_status = 503
+        no_upload = await client.run_speedtest(
+            min_time=0.05,
+            max_time=0.12,
+            ping_count=1,
+            upload_payload_size=64 * 1024,
+        )
+        assert no_upload.download_speed > 0
+        assert no_upload.unloaded_ping > 0
+        assert no_upload.upload_speed == 0.0
+        assert no_upload.bytes_uploaded == 0
+
+        with pytest.raises(FastDotComConnectionError):
+            await client.run_speedtest(
+                min_time=0.05,
+                max_time=0.12,
+                measure_download=False,
+                measure_latency=False,
+            )
+
+        mock_fast_server.upload_status = 200
+        mock_fast_server.download_status = 503
+        with pytest.raises(FastDotComConnectionError):
+            await client.run_speedtest(min_time=0.05, max_time=0.12, ping_count=1)
+
+
+async def test_owned_session_uses_proxy_from_environment(
+    mock_fast_server: MockFastServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owned session sends requests through the proxy set in the environment."""
+    monkeypatch.setenv("http_proxy", mock_fast_server.base_url)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    async with FastDotComClient(
+        fast_com_url="http://fast.invalid/",
+        api_url=mock_fast_server.api_url,
+    ) as client:
+        assert await client.get_token() == "test-token-1234"
+
+
 async def test_async_fast_com_and_sync_fast_com(
     mock_fast_server: MockFastServer,
     caplog: pytest.LogCaptureFixture,
