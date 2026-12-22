@@ -256,7 +256,7 @@ class FastDotComClient:
         elif self._force_ipv6:
             family = socket.AF_INET6
         connector = _FastTCPConnector(family=family)
-        self._session = aiohttp.ClientSession(connector=connector)
+        self._session = aiohttp.ClientSession(connector=connector, trust_env=True)
         return self._session
 
     async def close(self) -> None:
@@ -736,7 +736,11 @@ class FastDotComClient:
         measure_upload: bool = True,
         measure_latency: bool = True,
     ) -> FastSpeedtestResult:
-        """Run a full Fast.com speedtest with a single v2 target discovery call."""
+        """Run a full Fast.com speedtest with a single v2 target discovery call.
+
+        When a latency or upload phase fails but the download succeeds, the failed
+        metrics are 0.0 and the other results are kept.
+        """
         started = time.perf_counter()
         token = await self.get_token()
         client_info, targets = await self.get_targets(token, url_count=url_count)
@@ -744,11 +748,16 @@ class FastDotComClient:
         unloaded_ping = 0.0
         unloaded_pings: list[float] = []
         if measure_latency:
-            unloaded_ping, unloaded_pings = await self.measure_latency(
-                targets[0].url,
-                count=ping_count,
-                warmup=True,
-            )
+            try:
+                unloaded_ping, unloaded_pings = await self.measure_latency(
+                    targets[0].url,
+                    count=ping_count,
+                    warmup=True,
+                )
+            except FastDotComError as exc:
+                if not (measure_download or measure_upload):
+                    raise
+                _LOGGER.warning("Fast.com latency test failed: %s", exc)
 
         download_speed = 0.0
         bytes_downloaded = 0
@@ -773,14 +782,19 @@ class FastDotComClient:
         upload_speed = 0.0
         bytes_uploaded = 0
         if measure_upload:
-            upload_speed, bytes_uploaded = await self.measure_upload(
-                targets,
-                min_time=min_time,
-                max_time=max_time,
-                connections_min=connections_min,
-                connections_max=connections_max,
-                payload_size=upload_payload_size,
-            )
+            try:
+                upload_speed, bytes_uploaded = await self.measure_upload(
+                    targets,
+                    min_time=min_time,
+                    max_time=max_time,
+                    connections_min=connections_min,
+                    connections_max=connections_max,
+                    payload_size=upload_payload_size,
+                )
+            except FastDotComError as exc:
+                if not measure_download:
+                    raise
+                _LOGGER.warning("Fast.com upload test failed: %s", exc)
 
         elapsed_seconds = time.perf_counter() - started
         return FastSpeedtestResult(
