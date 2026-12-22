@@ -666,6 +666,7 @@ class FastDotComClient:
         async def _upload_worker(url: str) -> None:
             nonlocal total_bytes
             upload_url = to_range_url(url, 0, 0)
+            sent_in_req = 0
             try:
                 while not stop_event.is_set():
                     sent_in_req = 0
@@ -705,6 +706,7 @@ class FastDotComClient:
                         await resp.read()
             except (FastDotComError, aiohttp.ClientError, TimeoutError) as exc:
                 if not stop_event.is_set():
+                    total_bytes = max(0, total_bytes - sent_in_req)
                     _record_error(exc)
 
         return await self._orchestrate_transfer(

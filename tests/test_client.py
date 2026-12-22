@@ -392,6 +392,28 @@ async def test_measure_download_scaling_stability_and_errors(
             )
 
 
+async def test_measure_upload_discards_bytes_of_dropped_connections() -> None:
+    """Uploads dropped mid-body are a failed test, not a measured speed."""
+
+    async def _drop_mid_body(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.readexactly(256 * 1024)
+        writer.transport.abort()
+
+    server = await asyncio.start_server(_drop_mid_body, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, FastDotComClient() as client:
+        with pytest.raises(FastDotComConnectionError):
+            await client.measure_upload(
+                [f"http://127.0.0.1:{port}/speedtest"],
+                min_time=0.5,
+                max_time=1.0,
+                payload_size=8 * 1024 * 1024,
+                sample_interval=0.02,
+            )
+
+
 async def test_measure_upload_streaming_headers_and_errors(
     mock_fast_server: MockFastServer,
 ) -> None:
