@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import socket
@@ -53,7 +54,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+    from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
     from types import TracebackType
 
     from aiohttp.client_proto import ResponseHandler
@@ -91,6 +92,15 @@ def to_range_url(url: str, start: int = 0, end: int = 0) -> str:
     return urllib.parse.urlunsplit(
         (parts.scheme, parts.netloc, new_path, parts.query, parts.fragment)
     )
+
+
+def _window_mbps(samples: Sequence[tuple[float, int]]) -> float:
+    """Return the speed between the oldest and newest (time, total bytes) samples."""
+    start, start_bytes = samples[0]
+    end, end_bytes = samples[-1]
+    if end <= start:
+        return 0.0
+    return ((end_bytes - start_bytes) * 8.0) / ((end - start) * 1_000_000.0)
 
 
 def _desired_connections(
@@ -418,7 +428,7 @@ class FastDotComClient:
         target_urls: list[str],
         *,
         make_worker: Callable[[str], Coroutine[Any, Any, None]],
-        get_bytes: Callable[[], int],
+        get_request_bytes: Callable[[], Mapping[int, int]],
         get_error: Callable[[], BaseException | None],
         stop_event: asyncio.Event,
         min_time: float,
@@ -429,7 +439,11 @@ class FastDotComClient:
         sample_interval: float,
         extra_tasks: Sequence[asyncio.Task[Any]] = (),
     ) -> tuple[float, int]:
-        """Run dynamic-scaling transfer workers and monitor sliding-window Mbps."""
+        """Run dynamic-scaling transfer workers and monitor sliding-window Mbps.
+
+        A request that ``get_request_bytes`` no longer returns when the transfer ends
+        was discarded, and its bytes count neither in the total nor in the peak.
+        """
         start_time = time.perf_counter()
         workers: list[asyncio.Task[None]] = []
         spawn_index = 0
@@ -446,7 +460,7 @@ class FastDotComClient:
         samples: deque[tuple[float, int]] = deque(maxlen=window_size + 1)
         samples.append((start_time, 0))
         recent_speeds: deque[float] = deque(maxlen=DEFAULT_STABILITY_SAMPLES)
-        peak_mbps = 0.0
+        history: list[tuple[float, dict[int, int]]] = [(start_time, {})]
 
         try:
             while not stop_event.is_set():
@@ -457,15 +471,11 @@ class FastDotComClient:
                 await asyncio.sleep(min(sample_interval, remaining))
                 now = time.perf_counter()
                 elapsed = now - start_time
-                current_bytes = get_bytes()
-                samples.append((now, current_bytes))
+                request_bytes = dict(get_request_bytes())
+                history.append((now, request_bytes))
+                samples.append((now, sum(request_bytes.values())))
 
-                base_time, base_bytes = samples[0]
-                dt = now - base_time
-                db = current_bytes - base_bytes
-                speed_mbps = (db * 8.0) / (dt * 1_000_000.0) if dt > 0 else 0.0
-                if speed_mbps > peak_mbps:
-                    peak_mbps = speed_mbps
+                speed_mbps = _window_mbps(samples)
 
                 desired = _desired_connections(
                     speed_mbps, connections_min, connections_max
@@ -495,12 +505,24 @@ class FastDotComClient:
                     task.cancel()
             await asyncio.gather(*all_tasks, return_exceptions=True)
 
-        final_bytes = get_bytes()
+        kept_requests = get_request_bytes()
+        final_bytes = sum(kept_requests.values())
         if final_bytes == 0:
             err = get_error()
             if err is not None:
                 raise _wrap_worker_error(err)
             raise FastDotComConnectionError("Transfer completed with 0 bytes")
+
+        peak_mbps = 0.0
+        window: deque[tuple[float, int]] = deque(maxlen=window_size + 1)
+        for sampled_at, request_bytes in history:
+            kept_bytes = sum(
+                sent
+                for request_id, sent in request_bytes.items()
+                if request_id in kept_requests
+            )
+            window.append((sampled_at, kept_bytes))
+            peak_mbps = max(peak_mbps, _window_mbps(window))
 
         if peak_mbps == 0.0:
             total_elapsed = max(time.perf_counter() - start_time, 1e-9)
@@ -601,7 +623,7 @@ class FastDotComClient:
         peak_mbps, final_bytes = await self._orchestrate_transfer(
             target_urls,
             make_worker=_download_worker,
-            get_bytes=lambda: total_bytes,
+            get_request_bytes=lambda: {0: total_bytes},
             get_error=lambda: first_error,
             stop_event=stop_event,
             min_time=min_time,
@@ -645,7 +667,9 @@ class FastDotComClient:
 
         session = self._ensure_session()
         stop_event = asyncio.Event()
-        total_bytes = 0
+        request_ids = itertools.count()
+        request_bytes: dict[int, int] = {}
+        discarded_requests: set[int] = set()
         first_error: BaseException | None = None
         reusable_chunk = bytes(min(chunk_size, payload_size))
         req_timeout = aiohttp.ClientTimeout(
@@ -663,16 +687,23 @@ class FastDotComClient:
             if first_error is None:
                 first_error = exc
 
+        def _kept_request_bytes() -> dict[int, int]:
+            return {
+                request_id: sent
+                for request_id, sent in request_bytes.items()
+                if request_id not in discarded_requests
+            }
+
         async def _upload_worker(url: str) -> None:
-            nonlocal total_bytes
             upload_url = to_range_url(url, 0, 0)
-            sent_in_req = 0
             try:
                 while not stop_event.is_set():
-                    sent_in_req = 0
+                    request_id = next(request_ids)
+                    request_bytes[request_id] = 0
 
-                    async def _payload_stream() -> AsyncIterator[bytes]:
-                        nonlocal sent_in_req, total_bytes
+                    async def _payload_stream(
+                        request_id: int = request_id,
+                    ) -> AsyncIterator[bytes]:
                         remaining = payload_size
                         chunk_len = len(reusable_chunk)
                         while remaining > 0:
@@ -685,8 +716,7 @@ class FastDotComClient:
                             )
                             yield piece
                             piece_len = len(piece)
-                            sent_in_req += piece_len
-                            total_bytes += piece_len
+                            request_bytes[request_id] += piece_len
                             remaining -= piece_len
 
                     async with session.post(
@@ -696,7 +726,7 @@ class FastDotComClient:
                         timeout=req_timeout,
                     ) as resp:
                         if resp.status >= 400:
-                            total_bytes = max(0, total_bytes - sent_in_req)
+                            discarded_requests.add(request_id)
                             _record_error(
                                 FastDotComConnectionError(
                                     f"Upload failed with HTTP {resp.status}"
@@ -706,13 +736,13 @@ class FastDotComClient:
                         await resp.read()
             except (FastDotComError, aiohttp.ClientError, TimeoutError) as exc:
                 if not stop_event.is_set():
-                    total_bytes = max(0, total_bytes - sent_in_req)
+                    discarded_requests.add(request_id)
                     _record_error(exc)
 
         return await self._orchestrate_transfer(
             target_urls,
             make_worker=_upload_worker,
-            get_bytes=lambda: total_bytes,
+            get_request_bytes=_kept_request_bytes,
             get_error=lambda: first_error,
             stop_event=stop_event,
             min_time=min_time,

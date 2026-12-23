@@ -414,6 +414,40 @@ async def test_measure_upload_discards_bytes_of_dropped_connections() -> None:
             )
 
 
+async def test_transfer_peak_excludes_discarded_requests() -> None:
+    """The peak only covers requests that were kept, even if sampled earlier."""
+    stop_event = asyncio.Event()
+    request_bytes: dict[int, int] = {}
+
+    async def _steady() -> None:
+        while not stop_event.is_set():
+            request_bytes[0] = request_bytes.get(0, 0) + 1_000
+            await asyncio.sleep(0.01)
+
+    async def _dropped() -> None:
+        request_bytes[1] = 50_000_000
+        await asyncio.sleep(0.1)
+        del request_bytes[1]
+
+    async with FastDotComClient() as client:
+        peak_mbps, total_bytes = await client._orchestrate_transfer(
+            ["steady", "dropped"],
+            make_worker=lambda url: _steady() if url == "steady" else _dropped(),
+            get_request_bytes=lambda: request_bytes,
+            get_error=lambda: None,
+            stop_event=stop_event,
+            min_time=0.3,
+            max_time=0.4,
+            connections_min=2,
+            connections_max=2,
+            window_size=3,
+            sample_interval=0.02,
+        )
+
+    assert total_bytes < 1_000_000
+    assert 0 < peak_mbps < 50
+
+
 async def test_measure_upload_streaming_headers_and_errors(
     mock_fast_server: MockFastServer,
 ) -> None:
@@ -739,7 +773,7 @@ def test_orchestrate_peak_fallback(mock_fast_server: MockFastServer) -> None:
                 mbps, got = await client._orchestrate_transfer(
                     [mock_fast_server.target_url],
                     make_worker=_worker,
-                    get_bytes=lambda: total,
+                    get_request_bytes=lambda: {0: total},
                     get_error=lambda: None,
                     stop_event=stop_event,
                     min_time=0.01,
