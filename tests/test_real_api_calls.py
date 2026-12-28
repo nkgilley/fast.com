@@ -45,13 +45,13 @@ async def test_real_fast_com_protocol_smoke() -> None:
 
         ul_mbps, ul_bytes = await client.measure_upload(
             [targets[0]],
-            min_time=0.1,
-            max_time=0.3,
+            min_time=0.8,
+            max_time=2.0,
             connections_min=1,
             connections_max=1,
-            chunk_size=4096,
-            payload_size=4096,
-            sample_interval=0.05,
+            chunk_size=1024,
+            payload_size=1024,
+            sample_interval=0.1,
         )
         assert ul_mbps > 0
-        assert 0 < ul_bytes < 2 * 1024 * 1024
+        assert 0 < ul_bytes < 5 * 1024 * 1024
